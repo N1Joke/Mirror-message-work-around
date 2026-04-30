@@ -6,27 +6,39 @@ using Zenject;
 
 namespace Project.Networking
 {
-    // Mirror disconnects clients that receive a message without a registered handler.
+    // Subscription layer over Mirror messages.
+    // Clients register a local handler first, then tell the server which message ids are safe to send.
     public class NetworkMessageBus : INetworkMessageBus, IInitializable, IDisposable
     {
+        #region State
+
+        // Server side: message id -> clients that subscribed to this message type.
         private readonly Dictionary<ushort, HashSet<NetworkConnectionToClient>> _serverSubs
             = new Dictionary<ushort, HashSet<NetworkConnectionToClient>>();
 
+        // Client side: message id -> action that registers the Mirror handler again after connect/reconnect.
         private readonly Dictionary<ushort, Action> _clientHandlerRegistrators
             = new Dictionary<ushort, Action>();
 
+        // Keeps the original message Type for public subscription events.
         private readonly Dictionary<ushort, Type> _knownTypes = new Dictionary<ushort, Type>();
 
+        // Server callbacks grouped by message id.
         private readonly Dictionary<ushort, List<Action<NetworkConnectionToClient>>> _typedSubscribed
             = new Dictionary<ushort, List<Action<NetworkConnectionToClient>>>();
         private readonly Dictionary<ushort, List<Action<NetworkConnectionToClient>>> _typedUnsubscribed
             = new Dictionary<ushort, List<Action<NetworkConnectionToClient>>>();
 
+        // Mirror active flags are too broad for this flow: Connecting is not the same as Connected.
         private bool _serverActive;
         private bool _clientConnected;
 
         public event Action<NetworkConnectionToClient, Type> ClientSubscribed;
         public event Action<NetworkConnectionToClient, Type> ClientUnsubscribed;
+
+        #endregion
+
+        #region Lifecycle
 
         public void Initialize()
         {
@@ -87,6 +99,10 @@ namespace Project.Networking
             _clientConnected = false;
         }
 
+        #endregion
+
+        #region Client API
+
         public void Subscribe<T>(Action<T> handler) where T : struct, NetworkMessage
         {
             if (handler == null)
@@ -126,6 +142,10 @@ namespace Project.Networking
                 NetworkClient.Send(new ClientUnsubscribeMessage { MsgId = id });
             }
         }
+
+        #endregion
+
+        #region Server API
 
         public void OnClientSubscribed<T>(Action<NetworkConnectionToClient> handler)
             where T : struct, NetworkMessage
@@ -210,6 +230,10 @@ namespace Project.Networking
             }
         }
 
+        #endregion
+
+        #region Service Message Handlers
+
         private void HandleClientSubscribe(NetworkConnectionToClient conn, ClientSubscribeMessage msg)
         {
             if (!_serverSubs.TryGetValue(msg.MsgId, out HashSet<NetworkConnectionToClient> set))
@@ -222,12 +246,16 @@ namespace Project.Networking
             if (isNew && _typedSubscribed.TryGetValue(msg.MsgId, out List<Action<NetworkConnectionToClient>> typedHandlers))
             {
                 foreach (Action<NetworkConnectionToClient> h in typedHandlers.ToArray())
+                {
                     h(conn);
+                }
             }
 
             _knownTypes.TryGetValue(msg.MsgId, out Type type);
             if (isNew)
+            {
                 ClientSubscribed?.Invoke(conn, type);
+            }
         }
 
         private void HandleClientUnsubscribe(NetworkConnectionToClient conn, ClientUnsubscribeMessage msg)
@@ -248,5 +276,7 @@ namespace Project.Networking
             _knownTypes.TryGetValue(msg.MsgId, out Type type);
             ClientUnsubscribed?.Invoke(conn, type);
         }
+
+        #endregion
     }
 }
